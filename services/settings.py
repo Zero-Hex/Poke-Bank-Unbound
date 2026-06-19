@@ -16,8 +16,8 @@ PREFERENCES_FILE = DO_NOT_DELETE_DIR / "preferences.json"
 DEFAULT_PREFS = {
     "list_view": False,
     "spoilers_on": True,
-    "shiny_toggle": False,
-    "show_preset_box": False,
+    "shiny_toggle": True,
+    "show_preset_box": True,
     "confirm_move": False,
     "confirm_release": True,
     "show_all_evos": False,   # evo indicators: False = only missing evolutions
