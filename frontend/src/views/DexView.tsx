@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react'
-import { dexFlags, dexSpeciesJson, speciesTypes, evoTable, getPreferences, setPreferences, type DexSpeciesEntry } from '../api/client'
+import { dexFlags, dexSpeciesJson, speciesTypes, evoTable, getPreferences, setPreferences, ownedSpecies, type DexSpeciesEntry } from '../api/client'
 import { useSpriteManifest, spriteUrl } from '../hooks/useSprites'
 
 const ALL_TYPES = [
@@ -7,7 +7,7 @@ const ALL_TYPES = [
   'Ground','Flying','Psychic','Bug','Rock','Ghost','Dragon','Dark','Steel','Fairy',
 ]
 
-type Filter = 'all' | 'caught' | 'seen' | 'missing' | 'evolve'
+type Filter = 'all' | 'caught' | 'seen' | 'missing' | 'evolve' | 'owned' | 'need'
 type DexTab = 'national' | 'borrius'
 
 interface SpeciesCard {
@@ -36,6 +36,8 @@ export function DexView() {
   const [showShiny, setShowShiny] = useState(false)
   const [tab, setTab] = useState<DexTab>('national')
   const [selectedId, setSelectedId] = useState<number | null>(null)
+  const [owned, setOwned] = useState<Record<number, number>>({})
+  const [livingDex, setLivingDex] = useState(false)
 
   useEffect(() => {
     setLoading(true)
@@ -45,9 +47,10 @@ export function DexView() {
       speciesTypes(),
       evoTable(),
       fetch('/borrius_locations.json').then(r => r.json()).catch(() => ({})),
-      getPreferences()
+      getPreferences(),
+      ownedSpecies().catch(() => ({})),
     ])
-      .then(([flags, species, types, evo, locs, prefs]) => {
+      .then(([flags, species, types, evo, locs, prefs, own]) => {
         setCaught(new Set(flags.caught))
         setSeen(new Set(flags.seen))
         setDexSpecies(species)
@@ -55,10 +58,16 @@ export function DexView() {
         setEvoSpecies(new Set(Object.keys(evo).map(Number)))
         setLocations(locs)
         setSpoilers(prefs.spoilers_on)
+        setOwned(own as Record<number, number>)
       })
       .catch(() => {})
       .finally(() => setLoading(false))
   }, [])
+
+  function toggleLivingDex() {
+    setLivingDex(v => !v)
+    setFilter('all')   // dex-flag filters (caught/seen) don't apply in Living Dex mode
+  }
 
   const cards: SpeciesCard[] = useMemo(() => {
     return Object.entries(dexSpecies).map(([id, entry]) => ({
@@ -76,17 +85,31 @@ export function DexView() {
     let list = cards
     if (tab === 'borrius') list = list.filter(c => c.entry.borrius > 0)
     list = [...list].sort((a, b) => a.sortKey - b.sortKey)
-    if (filter === 'caught') list = list.filter(c => c.isCaught)
-    else if (filter === 'seen') list = list.filter(c => c.isSeen && !c.isCaught)
-    else if (filter === 'missing') list = list.filter(c => !c.isCaught)
-    else if (filter === 'evolve') list = list.filter(c => c.canEvo)
+    if (livingDex) {
+      if (filter === 'owned') list = list.filter(c => (owned[c.id] || 0) > 0)
+      else if (filter === 'need') list = list.filter(c => !(owned[c.id] || 0) && c.isCaught)
+      else if (filter === 'missing') list = list.filter(c => !(owned[c.id] || 0))
+    } else {
+      if (filter === 'caught') list = list.filter(c => c.isCaught)
+      else if (filter === 'seen') list = list.filter(c => c.isSeen && !c.isCaught)
+      else if (filter === 'missing') list = list.filter(c => !c.isCaught)
+      else if (filter === 'evolve') list = list.filter(c => c.canEvo)
+    }
     if (typeFilter) list = list.filter(c => c.types.includes(typeFilter))
     if (search.trim()) {
       const q = search.toLowerCase().trim()
       list = list.filter(c => c.entry.name.toLowerCase().includes(q))
     }
     return list
-  }, [cards, filter, typeFilter, search, tab])
+  }, [cards, filter, typeFilter, search, tab, livingDex, owned])
+
+  // Living Dex counts (physical ownership across save + vault) for the stats bar.
+  const ldCardsInTab = useMemo(
+    () => (tab === 'borrius' ? cards.filter(c => c.entry.borrius > 0) : cards),
+    [cards, tab])
+  const ownedCount = useMemo(() => ldCardsInTab.filter(c => (owned[c.id] || 0) > 0).length, [ldCardsInTab, owned])
+  const needCount = useMemo(() => ldCardsInTab.filter(c => !(owned[c.id] || 0) && c.isCaught).length, [ldCardsInTab, owned])
+  const ldPct = ldCardsInTab.length > 0 ? ((ownedCount / ldCardsInTab.length) * 100).toFixed(1) : '0.0'
 
   const totalInTab = tab === 'borrius' ? cards.filter(c => c.entry.borrius > 0).length : cards.length
   const caughtInTab = tab === 'borrius'
@@ -119,30 +142,58 @@ export function DexView() {
     <div className="flex flex-col flex-1 min-h-0 overflow-hidden bg-slate-950">
       {/* Stats bar */}
       <div className="flex items-center gap-6 px-4 py-2 bg-slate-900 border-b border-slate-700 flex-none">
-        <div className="flex gap-4 text-xs">
-          <div>
-            <div className="text-slate-500 uppercase tracking-wide text-[10px]">Caught</div>
-            <div className="text-white font-bold text-lg leading-tight">{caughtInTab}<span className="text-slate-500 font-normal text-sm">/{totalInTab}</span></div>
-          </div>
-          <div>
-            <div className="text-slate-500 uppercase tracking-wide text-[10px]">Seen</div>
-            <div className="text-white font-bold text-lg leading-tight">{seenInTab}</div>
-          </div>
-          <div>
-            <div className="text-slate-500 uppercase tracking-wide text-[10px]">Completion</div>
-            <div className="text-white font-bold text-lg leading-tight">{pct}%</div>
-          </div>
-        </div>
-        <div className="flex-1 max-w-xs">
-          <div className="h-3 rounded-full bg-slate-700 overflow-hidden">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-blue-500 to-emerald-400 transition-all"
-              style={{ width: `${pct}%` }}
-            />
-          </div>
-          <div className="text-[10px] text-slate-500 mt-0.5">{seenInTab} seen ({((seenInTab/Math.max(totalInTab,1))*100).toFixed(1)}%)</div>
-        </div>
-        <div className="text-xs text-slate-500 ml-auto">{totalInTab - caughtInTab} remaining</div>
+        {livingDex ? (
+          <>
+            <div className="flex gap-4 text-xs">
+              <div>
+                <div className="text-emerald-500/80 uppercase tracking-wide text-[10px]">Owned</div>
+                <div className="text-white font-bold text-lg leading-tight">{ownedCount}<span className="text-slate-500 font-normal text-sm">/{totalInTab}</span></div>
+              </div>
+              <div>
+                <div className="text-amber-500/80 uppercase tracking-wide text-[10px]">Need</div>
+                <div className="text-white font-bold text-lg leading-tight" title="Caught in the dex but not currently stored">{needCount}</div>
+              </div>
+              <div>
+                <div className="text-slate-500 uppercase tracking-wide text-[10px]">Living Dex</div>
+                <div className="text-white font-bold text-lg leading-tight">{ldPct}%</div>
+              </div>
+            </div>
+            <div className="flex-1 max-w-xs">
+              <div className="h-3 rounded-full bg-slate-700 overflow-hidden">
+                <div className="h-full rounded-full bg-gradient-to-r from-amber-400 to-emerald-400 transition-all" style={{ width: `${ldPct}%` }} />
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5">{needCount} caught but not stored</div>
+            </div>
+            <div className="text-xs text-slate-500 ml-auto">{totalInTab - ownedCount} missing</div>
+          </>
+        ) : (
+          <>
+            <div className="flex gap-4 text-xs">
+              <div>
+                <div className="text-slate-500 uppercase tracking-wide text-[10px]">Caught</div>
+                <div className="text-white font-bold text-lg leading-tight">{caughtInTab}<span className="text-slate-500 font-normal text-sm">/{totalInTab}</span></div>
+              </div>
+              <div>
+                <div className="text-slate-500 uppercase tracking-wide text-[10px]">Seen</div>
+                <div className="text-white font-bold text-lg leading-tight">{seenInTab}</div>
+              </div>
+              <div>
+                <div className="text-slate-500 uppercase tracking-wide text-[10px]">Completion</div>
+                <div className="text-white font-bold text-lg leading-tight">{pct}%</div>
+              </div>
+            </div>
+            <div className="flex-1 max-w-xs">
+              <div className="h-3 rounded-full bg-slate-700 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-blue-500 to-emerald-400 transition-all"
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5">{seenInTab} seen ({((seenInTab/Math.max(totalInTab,1))*100).toFixed(1)}%)</div>
+            </div>
+            <div className="text-xs text-slate-500 ml-auto">{totalInTab - caughtInTab} remaining</div>
+          </>
+        )}
       </div>
 
       {/* Sub-tabs */}
@@ -162,13 +213,17 @@ export function DexView() {
 
       {/* Filter bar */}
       <div className="flex items-center gap-2 px-4 py-2 border-b border-slate-700 bg-slate-900/60 flex-none flex-wrap">
-        {(['all','caught','seen','missing','evolve'] as Filter[]).map(f => (
+        {(livingDex
+          ? ['all', 'owned', 'need', 'missing']
+          : ['all', 'caught', 'seen', 'missing', 'evolve']
+        ).map(f => (
           <button
             key={f}
             className={`px-3 py-1 rounded text-xs font-semibold uppercase tracking-wide transition-colors
               ${filter === f ? 'bg-blue-700 text-white' : 'bg-slate-800 text-slate-400 hover:text-white'}
             `}
-            onClick={() => setFilter(f)}
+            onClick={() => setFilter(f as Filter)}
+            title={f === 'need' ? 'Caught in the dex but not currently stored' : undefined}
           >
             {f === 'evolve' ? 'Can Evolve' : f}
           </button>
@@ -189,6 +244,13 @@ export function DexView() {
           className="bg-slate-800 border border-slate-600 rounded px-2 py-1 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 w-36"
         />
         <div className="ml-auto flex items-center gap-2">
+          <button
+            className={`px-3 py-1 rounded text-xs font-semibold transition-colors ${livingDex ? 'bg-emerald-600 text-white' : 'bg-slate-700 text-slate-300 hover:text-white'}`}
+            onClick={toggleLivingDex}
+            title="Living Dex: colour by what you physically own (save + vault), not dex flags"
+          >
+            ☑ Living Dex
+          </button>
           <button
             className={`px-3 py-1 rounded text-xs font-semibold transition-colors ${showShiny ? 'bg-yellow-500 text-slate-900' : 'bg-slate-700 text-slate-300 hover:text-white'}`}
             onClick={handleToggleShiny}
@@ -214,15 +276,24 @@ export function DexView() {
             const url = spriteUrl(manifest, card.id, showShiny)
             const reveal = spoilers || card.isSeen || card.isCaught
             const dexNum = tab === 'borrius' ? card.entry.borrius : card.entry.national
+            const ldOwned = owned[card.id] || 0
+            const ldNeed = ldOwned === 0 && card.isCaught
+            const stateCls = livingDex
+              ? (ldOwned > 0 ? 'border-emerald-500 bg-slate-800'
+                 : ldNeed ? 'border-amber-600 bg-slate-900 opacity-80'
+                 : 'border-slate-800 bg-slate-950 opacity-50')
+              : (card.isCaught ? 'border-emerald-600 bg-slate-800' : card.isSeen ? 'border-blue-700 bg-slate-900' : 'border-slate-800 bg-slate-950 opacity-60')
             return (
               <div
                 key={card.id}
                 onClick={() => setSelectedId(card.id)}
                 className={`
                   relative flex flex-col items-center rounded border-2 p-1.5 select-none cursor-pointer hover:brightness-110 transition-all
-                  ${card.isCaught ? 'border-emerald-600 bg-slate-800' : card.isSeen ? 'border-blue-700 bg-slate-900' : 'border-slate-800 bg-slate-950 opacity-60'}
+                  ${stateCls}
                 `}
-                title={reveal ? `#${dexNum} ${card.entry.name}${card.canEvo ? ' — Can evolve' : ''}` : `#${dexNum}`}
+                title={reveal
+                  ? `#${dexNum} ${card.entry.name}${livingDex ? (ldOwned > 0 ? ` — Own ${ldOwned}` : ldNeed ? ' — Caught, not stored' : ' — Missing') : ''}${card.canEvo ? ' — Can evolve' : ''}`
+                  : `#${dexNum}`}
               >
                 {/* Dex number */}
                 <span className="text-[8px] text-slate-500 self-start leading-none mb-0.5">#{dexNum}</span>
@@ -259,11 +330,21 @@ export function DexView() {
                   </div>
                 )}
                 {/* Status indicator */}
-                {card.isCaught && (
-                  <span className="absolute top-0.5 right-0.5 text-[8px] text-emerald-400">✓</span>
-                )}
-                {!card.isCaught && card.isSeen && (
-                  <span className="absolute top-0.5 right-0.5 text-[8px] text-blue-400">👁</span>
+                {livingDex ? (
+                  ldOwned > 0 ? (
+                    <span className="absolute top-0.5 right-0.5 text-[8px] font-bold text-emerald-300">{ldOwned > 1 ? `×${ldOwned}` : '✓'}</span>
+                  ) : ldNeed ? (
+                    <span className="absolute top-0.5 right-0.5 text-[9px] leading-none text-amber-400" title="Caught, not stored">●</span>
+                  ) : null
+                ) : (
+                  <>
+                    {card.isCaught && (
+                      <span className="absolute top-0.5 right-0.5 text-[8px] text-emerald-400">✓</span>
+                    )}
+                    {!card.isCaught && card.isSeen && (
+                      <span className="absolute top-0.5 right-0.5 text-[8px] text-blue-400">👁</span>
+                    )}
+                  </>
                 )}
               </div>
             )
@@ -315,6 +396,12 @@ export function DexView() {
                       {card.isCaught && (
                         <p className="text-emerald-400 text-xs mb-2">✓ Caught</p>
                       )}
+                      {(() => {
+                        const n = owned[card.id] || 0
+                        if (n > 0) return <p className="text-emerald-300 text-xs mb-2">📦 You own {n} (save + vault)</p>
+                        if (card.isCaught) return <p className="text-amber-400 text-xs mb-2">Caught, but not currently stored — go re-obtain one for your living dex</p>
+                        return null
+                      })()}
                     </div>
                   </div>
                   {locationData && locationData.locations.length > 0 && (

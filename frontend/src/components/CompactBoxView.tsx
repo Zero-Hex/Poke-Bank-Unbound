@@ -49,7 +49,6 @@ export function CompactBoxView({ boxes, selectedPid, onSelect, onDragStart, onDr
               {!isCollapsed && (
                 <div className="grid gap-0.5 p-1" style={{ gridTemplateColumns: 'repeat(6, 1fr)' }}>
                   {box.slots.map((s, i) => {
-                    if (s.split && !s.mon) return null
                     const slotNum = i + 1
                     const mon = s.mon
                     const isSelected = mon ? selectedPid === mon.pid : false
@@ -59,7 +58,7 @@ export function CompactBoxView({ boxes, selectedPid, onSelect, onDragStart, onDr
                       ? 'bg-blue-700 border-blue-400'
                       : isMulti
                         ? selectColor === 'release' ? 'bg-red-700 border-red-500' : 'bg-blue-700 border-blue-400'
-                        : mon ? 'bg-slate-800 border-slate-600' : 'bg-slate-900 border-slate-700'
+                        : mon ? (canEvo ? 'bg-purple-900/40 border-purple-700/60' : 'bg-slate-800 border-slate-600') : 'bg-slate-900 border-slate-700'
                     const shinyClass = mon?.shiny && !isSelected && !isMulti && shinyToggle ? 'shiny-slot' : ''
                     return (
                       <div

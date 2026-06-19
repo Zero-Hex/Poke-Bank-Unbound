@@ -25,9 +25,6 @@ export function PokemonBoxGrid({ slots, cols = 6, selectedPid, onSelect, onDragS
       {slots.map((s, i) => {
         const slotNum = i + 1
 
-        // Hide empty split slots (sector boundary — corrupt if you place a mon there)
-        if (s.split && !s.mon) return null
-
         const mon = s.mon
         const isSelected = mon ? selectedPid === mon.pid : false
         const isHighlighted = mon && highlightPids ? highlightPids.has(mon.pid) : false
@@ -40,7 +37,7 @@ export function PokemonBoxGrid({ slots, cols = 6, selectedPid, onSelect, onDragS
             ? selectColor === 'release' ? 'bg-red-700 border-red-500' : 'bg-blue-700 border-blue-400'
             : isHighlighted
               ? 'bg-yellow-900 border-yellow-500'
-              : mon ? 'bg-slate-800 border-slate-600' : 'bg-slate-900 border-slate-700'
+              : mon ? (canEvo ? 'bg-purple-900/40 border-purple-700/60' : 'bg-slate-800 border-slate-600') : 'bg-slate-900 border-slate-700'
 
         // Don't apply shiny animation when slot is visually selected — blue/red bg already signals selection
         const shinyClass = mon?.shiny && !isSelected && !isMulti && shinyToggle ? 'shiny-slot' : ''
@@ -71,7 +68,6 @@ export function PokemonBoxGrid({ slots, cols = 6, selectedPid, onSelect, onDragS
               <>
                 {mon.shiny && <span className="absolute top-0 left-0.5 text-yellow-400 text-[9px] leading-none z-10">★</span>}
                 {canEvo && <span className="absolute top-0 right-0.5 text-[8px] font-bold text-purple-300 leading-none z-10">evo</span>}
-                {s.split && <span className="absolute bottom-0 right-0.5 text-[8px] text-orange-400 leading-none z-10" title="Sector boundary — moving this Pokémon may corrupt the save">⚠</span>}
                 <Sprite speciesId={mon.species} shiny={mon.shiny} size={80} />
                 <span className="text-[9px] text-slate-300 leading-tight truncate w-full text-center">{mon.nick || mon.name}</span>
                 <span className="text-[8px] text-slate-500">Lv.{mon.level}</span>

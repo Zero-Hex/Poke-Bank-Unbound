@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { getPreferences, setPreferences, type Preferences } from '../api/client'
+import { toastError } from '../lib/toast'
 
 export function SettingsView() {
   const [prefs, setPrefs] = useState<Preferences | null>(null)
@@ -10,7 +11,7 @@ export function SettingsView() {
   useEffect(() => {
     getPreferences()
       .then(setPrefs)
-      .catch(() => alert('Failed to load preferences'))
+      .catch(() => toastError('Failed to load preferences'))
       .finally(() => setLoading(false))
   }, [])
 
@@ -30,22 +31,26 @@ export function SettingsView() {
     )
   }
 
-  async function handleToggle(key: keyof Preferences) {
+  async function applyPref(patch: Partial<Preferences>) {
     if (!prefs) return
-    const updated = { ...prefs, [key]: !prefs[key] }
+    const updated = { ...prefs, ...patch }
     setPrefs(updated)
     setSaving(true)
     setSaveSuccess(false)
     try {
-      await setPreferences({ [key]: updated[key] })
+      await setPreferences(patch)
       setSaveSuccess(true)
       setTimeout(() => setSaveSuccess(false), 2000)
     } catch (err) {
-      alert('Failed to save preference: ' + (err as Error).message)
+      toastError('Failed to save preference: ' + (err as Error).message)
       setPrefs(prefs)
     } finally {
       setSaving(false)
     }
+  }
+
+  function handleToggle(key: keyof Preferences) {
+    if (prefs) applyPref({ [key]: !prefs[key] } as Partial<Preferences>)
   }
 
   return (
@@ -79,6 +84,13 @@ export function SettingsView() {
                 description="Show shiny indicator overlay on Pokémon"
                 value={prefs.shiny_toggle}
                 onChange={() => handleToggle('shiny_toggle')}
+                disabled={saving}
+              />
+              <SettingToggle
+                label="Show All Evolutions"
+                description="Mark every Pokémon that can evolve. Off (default): only mark ones whose evolution you haven't caught yet."
+                value={prefs.show_all_evos}
+                onChange={() => handleToggle('show_all_evos')}
                 disabled={saving}
               />
             </div>
@@ -116,6 +128,36 @@ export function SettingsView() {
                 onChange={() => handleToggle('show_preset_box')}
                 disabled={saving}
               />
+              <SettingToggle
+                label="Return Items to Bag on Team Load"
+                description="On (default): your items follow the active team — Pokémon benched by a team swap return their held items to the bag, and the incoming team's saved loadout is equipped from it (nothing is ever created or destroyed). Off: only equip a saved item onto a Pokémon holding nothing; never pull a held item off a Pokémon."
+                value={prefs.return_items_to_bag}
+                onChange={() => handleToggle('return_items_to_bag')}
+                disabled={saving}
+              />
+              <SettingToggle
+                label="Sort Named Boxes"
+                description="When sorting, also reorder boxes you've renamed (applies to PC and Vault). Off (default): renamed boxes are left untouched, so a box you've deliberately organized and labeled is preserved."
+                value={prefs.sort_named_boxes}
+                onChange={() => handleToggle('sort_named_boxes')}
+                disabled={saving}
+              />
+              <div className="w-full px-4 py-3 rounded bg-slate-800 border border-slate-700 flex items-center justify-between">
+                <div>
+                  <div className="text-sm font-medium text-white">Vault Box Count</div>
+                  <div className="text-xs text-slate-400 mt-0.5">
+                    How many Vault boxes to provide. Growing is always safe; shrinking only drops empty, unnamed boxes.
+                  </div>
+                </div>
+                <select
+                  className="ml-4 flex-none bg-slate-900 border border-slate-600 rounded px-2 py-1 text-sm text-white focus:outline-none focus:border-blue-500 disabled:opacity-50"
+                  value={prefs.vault_box_count}
+                  onChange={e => applyPref({ vault_box_count: Number(e.target.value) })}
+                  disabled={saving}
+                >
+                  {[30, 50, 100].map(n => <option key={n} value={n}>{n} boxes</option>)}
+                </select>
+              </div>
             </div>
           </div>
 

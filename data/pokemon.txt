@@ -27,10 +27,10 @@
 26:Raichu
 27:Sandshrew
 28:Sandslash
-29:Nidoran?
+29:Nidoran♀
 30:Nidorina
 31:Nidoqueen
-32:Nidoran?
+32:Nidoran♂
 33:Nidorino
 34:Nidoking
 35:Clefairy
@@ -120,7 +120,7 @@
 119:Seaking
 120:Staryu
 121:Starmie
-122:Mr? Mime
+122:Mr. Mime
 123:Scyther
 124:Jynx
 125:Electabuzz
@@ -490,7 +490,7 @@
 489:Bronzor
 490:Bronzong
 491:Bonsly
-492:Mime Jr?
+492:Mime Jr.
 493:Happiny
 494:Chatot
 495:Spiritomb
@@ -775,7 +775,7 @@
 774:Vivillon
 775:Litleo
 776:Pyroar
-777:Flab?b?
+777:Flabébé
 778:Floette
 779:Florges
 780:Skiddo
@@ -838,10 +838,10 @@
 837:Zygarde
 838:Zygarde
 839:Greninja
-840:Flab?b?
-841:Flab?b?
-842:Flab?b?
-843:Flab?b?
+840:Flabébé
+841:Flabébé
+842:Flabébé
+843:Flabébé
 844:Floette
 845:Floette
 846:Floette
@@ -1156,7 +1156,7 @@
 1155:Perrserker
 1156:Cursola
 1157:Sirfetch'd
-1158:Mr? Rime
+1158:Mr. Rime
 1159:Runerigus
 1160:Milcery
 1161:Alcremie
@@ -1218,7 +1218,7 @@
 1217:Farfetch'd
 1218:Koffing
 1219:Weezing
-1220:Mr? Mime
+1220:Mr. Mime
 1221:Articuno
 1222:Zapdos
 1223:Moltres
@@ -1226,7 +1226,7 @@
 1225:Corsola
 1226:Zigzagoon
 1227:Linoone
-1228:Mime Jr?
+1228:Mime Jr.
 1229:Darumaka
 1230:Darmanitan
 1231:Darmanitan

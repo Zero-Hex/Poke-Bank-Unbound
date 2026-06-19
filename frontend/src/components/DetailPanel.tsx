@@ -1,4 +1,6 @@
+import { useState } from 'react'
 import type { Pokemon } from '../types/pokemon'
+import type { BagItem } from '../api/client'
 import { Sprite } from './Sprite'
 import { TypeBadge } from './TypeBadge'
 
@@ -7,6 +9,10 @@ interface Props {
   onClose?: () => void
   evoFull?: Record<string, { target_id: number; target?: string; desc?: string }[]>
   baseStatsData?: Record<number, Record<string, number>>
+  // When provided, the held item becomes editable: remove it back to the bag, or
+  // search the bag to equip one. Both conserve items (nothing created/destroyed).
+  bag?: BagItem[]
+  onSetItem?: (pid: number, action: 'equip' | 'remove', itemId?: number) => Promise<void>
 }
 
 const STAT_KEYS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'] as const
@@ -38,7 +44,7 @@ function calculateStat(stat: 'hp' | 'atk' | 'def' | 'spa' | 'spd' | 'spe', baseS
   }
 }
 
-export function DetailPanel({ mon, onClose, evoFull, baseStatsData }: Props) {
+export function DetailPanel({ mon, onClose, evoFull, baseStatsData, bag, onSetItem }: Props) {
   if (!mon) {
     return (
       <div className="w-56 flex-none flex flex-col items-center justify-center bg-slate-900 border-l border-slate-700 text-slate-500 text-sm text-center p-4">
@@ -82,12 +88,17 @@ export function DetailPanel({ mon, onClose, evoFull, baseStatsData }: Props) {
         <div className="text-[10px] uppercase tracking-wider text-slate-500 mb-1">Info</div>
         <InfoRow label="Nature" value={mon.nature} />
         <InfoRow label="Ability" value={mon.ability} />
-        {mon.item && <InfoRow label="Item" value={mon.item} />}
+        {!onSetItem && mon.item && <InfoRow label="Item" value={mon.item} />}
         <InfoRow label="Location" value={`${location} · Slot ${mon.slot}`} muted />
         {mon.vault_from_trainer && (
           <InfoRow label="OT" value={`${mon.vault_from_trainer} #${mon.vault_from_tid}`} muted />
         )}
       </div>
+
+      {/* Held item (editable) */}
+      {onSetItem && (
+        <HeldItemEditor mon={mon} bag={bag ?? []} onSetItem={onSetItem} />
+      )}
 
       {/* Evolution */}
       {evoFull && evoFull[String(mon.species)] && evoFull[String(mon.species)].length > 0 && (
@@ -176,6 +187,89 @@ export function DetailPanel({ mon, onClose, evoFull, baseStatsData }: Props) {
           ))}
         </div>
       </div>
+    </div>
+  )
+}
+
+function HeldItemEditor({ mon, bag, onSetItem }: {
+  mon: Pokemon
+  bag: BagItem[]
+  onSetItem: (pid: number, action: 'equip' | 'remove', itemId?: number) => Promise<void>
+}) {
+  const [search, setSearch] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+
+  const hasItem = !!(mon.item_id && mon.item_id > 0)
+  const heldIcon = bag.find(b => b.name === mon.item)?.icon ?? null
+
+  async function act(action: 'equip' | 'remove', itemId?: number) {
+    if (busy) return
+    setBusy(true); setErr('')
+    try {
+      await onSetItem(mon.pid, action, itemId)
+      setSearch('')
+    } catch (e) {
+      setErr((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const q = search.trim().toLowerCase()
+  const matches = q
+    ? bag.filter(b => b.qty > 0 && b.name.toLowerCase().includes(q)).slice(0, 8)
+    : []
+
+  return (
+    <div className="px-3 py-2 border-b border-slate-700">
+      <div className="text-[10px] uppercase tracking-wider text-slate-500 mb-1">Held Item</div>
+      {hasItem ? (
+        <div className="flex items-center gap-1.5">
+          {heldIcon && <img src={heldIcon} alt="" className="w-5 h-5 flex-none" />}
+          <span className="text-xs text-slate-200 flex-1 truncate">{mon.item}</span>
+          <button
+            className="px-1.5 leading-none text-slate-400 hover:text-red-400 disabled:opacity-40"
+            onClick={() => act('remove')}
+            disabled={busy}
+            title="Remove held item (returns it to your bag)"
+          >
+            ×
+          </button>
+        </div>
+      ) : (
+        <div className="relative">
+          <input
+            className="w-full bg-slate-800 border border-slate-600 rounded px-2 py-1 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 disabled:opacity-40"
+            placeholder="Search bag to equip…"
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            disabled={busy}
+          />
+          {matches.length > 0 && (
+            <div className="absolute z-20 left-0 right-0 mt-1 max-h-48 overflow-auto bg-slate-800 border border-slate-600 rounded shadow-xl">
+              {matches.map(it => (
+                <button
+                  key={it.id}
+                  className="flex items-center gap-1.5 w-full px-2 py-1 text-left hover:bg-slate-700 disabled:opacity-40"
+                  onClick={() => act('equip', it.id)}
+                  disabled={busy}
+                >
+                  {it.icon
+                    ? <img src={it.icon} alt="" className="w-5 h-5 flex-none" />
+                    : <span className="w-5 h-5 flex-none" />}
+                  <span className="text-xs text-slate-200 flex-1 truncate">{it.name}</span>
+                  <span className="text-[10px] text-slate-500 flex-none">×{it.qty}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {q && matches.length === 0 && (
+            <div className="text-[10px] text-slate-500 mt-1">No matching item in your bag.</div>
+          )}
+        </div>
+      )}
+      {err && <div className="text-[10px] text-red-400 mt-1">{err}</div>}
     </div>
   )
 }

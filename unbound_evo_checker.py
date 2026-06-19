@@ -20,6 +20,13 @@ import json
 import math
 from pathlib import Path
 
+# Resolve bundled resources from the PyInstaller extraction dir when frozen,
+# else from this file's folder (mirrors save_reader.py / app.py).
+if getattr(sys, "frozen", False):
+    _BASE_DIR = Path(sys._MEIPASS)
+else:
+    _BASE_DIR = Path(__file__).parent
+
 try:
     import openpyxl
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
@@ -75,18 +82,9 @@ DB_NATURES = {
     20:"Calm",21:"Gentle",22:"Sassy",23:"Careful",24:"Quirky"
 }
 
-CHARMAP_PC = {
-    0x00:" ",0xA1:"0",0xA2:"1",0xA3:"2",0xA4:"3",0xA5:"4",0xA6:"5",
-    0xA7:"6",0xA8:"7",0xA9:"8",0xAA:"9",0xAB:"!",0xAC:"?",0xAD:".",
-    0xAE:"-",0xBB:"A",0xBC:"B",0xBD:"C",0xBE:"D",0xBF:"E",0xC0:"F",
-    0xC1:"G",0xC2:"H",0xC3:"I",0xC4:"J",0xC5:"K",0xC6:"L",0xC7:"M",
-    0xC8:"N",0xC9:"O",0xCA:"P",0xCB:"Q",0xCC:"R",0xCD:"S",0xCE:"T",
-    0xCF:"U",0xD0:"V",0xD1:"W",0xD2:"X",0xD3:"Y",0xD4:"Z",0xD5:"a",
-    0xD6:"b",0xD7:"c",0xD8:"d",0xD9:"e",0xDA:"f",0xDB:"g",0xDC:"h",
-    0xDD:"i",0xDE:"j",0xDF:"k",0xE0:"l",0xE1:"m",0xE2:"n",0xE3:"o",
-    0xE4:"p",0xE5:"q",0xE6:"r",0xE7:"s",0xE8:"t",0xE9:"u",0xEA:"v",
-    0xEB:"w",0xEC:"x",0xED:"y",0xEE:"z",0xB5:"♂",0xB6:"♀",0xFF:""
-}
+# Canonical charmap from unbound_codec (single source of truth — full
+# Unbound/CFRU set incl. accents, ♂/♀, the apostrophe in Farfetch'd).
+from unbound_codec import CHARMAP as CHARMAP_PC
 
 # ---------------------------------------------------------------------------
 # Binary helpers
@@ -135,9 +133,9 @@ def calc_level(rate, exp):
 # ---------------------------------------------------------------------------
 def find_data_dir():
     candidates = [
-        Path(__file__).parent / "data",
+        _BASE_DIR / "data",
         Path.cwd() / "data",
-        Path(__file__).parent / "backend" / "data",
+        _BASE_DIR / "backend" / "data",
     ]
     for p in candidates:
         if (p / "pokemon.txt").exists():
@@ -445,10 +443,15 @@ def read_pc(data, db_species, db_growth, db_gender):
     # Build stream buffer (sectors 5-12, boxes 1-19)
     # ------------------------------------------------------------------
     stream_secs = sorted([s for s in sectors if s["id"] in POKEMON_STREAM_SECTORS], key=lambda x: x["id"])
+    # PC storage is one contiguous block: [currentBox u32][box data]. Concatenate
+    # each sector's full payload, then skip the 4-byte currentBox header so slot
+    # index 0 == box 1 slot 1. (A +4-per-sector window mis-splits boundary mons
+    # by 4 bytes — see app.py build_stream_buffer.)
     stream = bytearray()
     for sec in stream_secs:
         off = sec["offset"]
-        stream += data[off + SECTOR_HEADER_SIZE : off + SECTOR_HEADER_SIZE + SECTOR_PAYLOAD_SIZE]
+        stream += data[off : off + SECTOR_PAYLOAD_SIZE]
+    stream = stream[SECTOR_HEADER_SIZE:]
 
     def read_stream_slot(box, slot):
         off = ((box - 1) * 30 + (slot - 1)) * MON_SIZE_PC
@@ -735,7 +738,7 @@ def write_xlsx(rows, output_path, save_name):
 def find_evo_files():
     """Look for the evolution C files next to the script or in common locations."""
     base_names = ["Evolution Table.c", "Evolution_Table.c"]
-    candidates = [Path(__file__).parent, Path.cwd()]
+    candidates = [_BASE_DIR, Path.cwd()]
     for base in candidates:
         for name in base_names:
             p = base / name
@@ -764,7 +767,7 @@ def main():
 
     # Data dir
     data_dir = None
-    for p in [Path(__file__).parent / "data", Path.cwd() / "data"]:
+    for p in [_BASE_DIR / "data", Path.cwd() / "data"]:
         if (p / "pokemon.txt").exists():
             data_dir = p
             break
@@ -775,7 +778,7 @@ def main():
     print(f"  Data dir: {data_dir}")
 
     # Evolution files — look next to the script
-    script_dir = Path(__file__).parent
+    script_dir = _BASE_DIR
     evo_c      = script_dir / "Evolution Table.c"
     species_h  = script_dir / "species.h"
     items_h    = script_dir / "items.h"

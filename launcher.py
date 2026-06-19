@@ -9,8 +9,7 @@ import urllib.request
 import tkinter as tk
 from tkinter import messagebox
 
-VERSION = "2.0.0"
-GITHUB_RELEASES_API = "https://api.github.com/repos/Zero-Hex/Poke-Bank-Unbound/releases/latest"
+from core.version import VERSION, GITHUB_RELEASES_API
 
 try:
     import pystray

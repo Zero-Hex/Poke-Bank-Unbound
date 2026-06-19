@@ -15,12 +15,13 @@ interface Props {
   selectMode?: VaultSelectMode
   shinyToggle?: boolean
   isFiltering?: boolean
+  evoSet?: Set<number>
 }
 
 export function VaultCompactView({
   vaultBoxes, selectedVaultBox, selectedVaultSlot,
   onSelect, onDragStart, onDrop,
-  multiSelectedPids, selectMode, shinyToggle, isFiltering,
+  multiSelectedPids, selectMode, shinyToggle, isFiltering, evoSet,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set())
 
@@ -58,11 +59,12 @@ export function VaultCompactView({
                     const mon = s.mon
                     const isSelected = selectedVaultBox === box.box && selectedVaultSlot === slotNum
                     const isMulti = mon && multiSelectedPids ? multiSelectedPids.has(mon.pid) : false
+                    const canEvo = mon && evoSet ? evoSet.has(mon.species) : false
                     const activeBg = isSelected
                       ? 'bg-blue-700 border-blue-400'
                       : isMulti
                         ? selectMode === 'release' ? 'bg-red-700 border-red-500' : 'bg-blue-700 border-blue-400'
-                        : mon ? 'bg-slate-800 border-slate-600' : 'bg-slate-900 border-slate-700'
+                        : mon ? (canEvo ? 'bg-purple-900/40 border-purple-700/60' : 'bg-slate-800 border-slate-600') : 'bg-slate-900 border-slate-700'
                     const shinyClass = mon?.shiny && !isSelected && !isMulti && shinyToggle ? 'shiny-slot' : ''
                     return (
                       <div
@@ -89,6 +91,9 @@ export function VaultCompactView({
                           <>
                             {mon.shiny && (
                               <span className="absolute top-0 left-0.5 text-yellow-400 text-[8px] leading-none">★</span>
+                            )}
+                            {evoSet?.has(mon.species) && (
+                              <span className="absolute top-0 right-0.5 text-[7px] font-bold text-purple-300 leading-none z-10">evo</span>
                             )}
                             <Sprite speciesId={mon.species} shiny={mon.shiny} size={26} />
                             <span className="text-[7px] text-slate-300 leading-tight truncate w-full text-center px-0.5">

@@ -17,6 +17,7 @@ export interface Pokemon {
   nature: string;
   ability: string;
   item: string | null;
+  item_id?: number;
   gender: string;
   shiny: boolean;
   ivs: IVs;
@@ -71,7 +72,12 @@ export interface VaultBox {
 }
 
 export type ViewMode = 'grid' | 'list' | 'compact';
-export type NavTab = 'bank' | 'dex' | 'vault' | 'trade' | 'settings';
+export type NavTab = 'bank' | 'dex' | 'vault' | 'trade' | 'items' | 'builder' | 'settings';
+
+// Jump-to targets emitted by the unified search. `nonce` makes repeated jumps to
+// the same slot re-trigger the consuming view's focus effect.
+export interface BankFocus { area: 'party' | 'box' | 'preset'; box: number | null; slot: number; pid: number; nonce: number }
+export interface VaultFocus { box: number; slot: number; pid: number; nonce: number }
 
 export interface TradeSecondaryStatus {
   loaded: boolean;

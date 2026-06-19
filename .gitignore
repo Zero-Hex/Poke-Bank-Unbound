@@ -1,5 +1,12 @@
 /Test
 /__pycache__
 /frontend/node_modules
-data/vault_5307_Zach.json
-data/vault_24557_Tont.json
+data/vault_*.json
+data/teams_*.json
+/tests/__pycache__
+/tests/fixtures/
+/DoNotDelete/
+__pycache__/
+
+# Public release staging folder (its own clone; published separately, not tracked here)
+/Poke-Bank-Unbound-Public/

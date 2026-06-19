@@ -1,2 +1,7 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Private dev tooling: tracked here, but excluded from `git archive` (the public
+# release payload) so it never reaches the public repo.
+sync-docs.ps1   export-ignore
+DOCS_SYNC.md    export-ignore

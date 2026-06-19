@@ -23,6 +23,14 @@ import math
 import re
 from pathlib import Path
 
+if getattr(sys, 'frozen', False):
+    _BASE_DIR = Path(sys._MEIPASS)
+else:
+    _BASE_DIR = Path(__file__).parent
+
+def _base_path(): return _BASE_DIR
+
+
 # ---------------------------------------------------------------------------
 # Save file constants
 # ---------------------------------------------------------------------------
@@ -49,18 +57,9 @@ BOX_NAMES_1_14_OFF    = 0x03C4
 BOX_NAMES_15_25_OFF   = 0x0361
 BOX_NAME_SIZE         = 9
 
-CHARMAP = {
-    0x00:" ",0xA1:"0",0xA2:"1",0xA3:"2",0xA4:"3",0xA5:"4",0xA6:"5",
-    0xA7:"6",0xA8:"7",0xA9:"8",0xAA:"9",0xAB:"!",0xAC:"?",0xAD:".",
-    0xAE:"-",0xBB:"A",0xBC:"B",0xBD:"C",0xBE:"D",0xBF:"E",0xC0:"F",
-    0xC1:"G",0xC2:"H",0xC3:"I",0xC4:"J",0xC5:"K",0xC6:"L",0xC7:"M",
-    0xC8:"N",0xC9:"O",0xCA:"P",0xCB:"Q",0xCC:"R",0xCD:"S",0xCE:"T",
-    0xCF:"U",0xD0:"V",0xD1:"W",0xD2:"X",0xD3:"Y",0xD4:"Z",0xD5:"a",
-    0xD6:"b",0xD7:"c",0xD8:"d",0xD9:"e",0xDA:"f",0xDB:"g",0xDC:"h",
-    0xDD:"i",0xDE:"j",0xDF:"k",0xE0:"l",0xE1:"m",0xE2:"n",0xE3:"o",
-    0xE4:"p",0xE5:"q",0xE6:"r",0xE7:"s",0xE8:"t",0xE9:"u",0xEA:"v",
-    0xEB:"w",0xEC:"x",0xED:"y",0xEE:"z",0xFF:""
-}
+# Canonical charmap from unbound_codec (single source of truth — full
+# Unbound/CFRU set incl. accents, ♂/♀, the apostrophe in Farfetch'd).
+from unbound_codec import CHARMAP, decode_name
 
 # ---------------------------------------------------------------------------
 # Binary helpers
@@ -68,13 +67,6 @@ CHARMAP = {
 def ru16(b, o): return struct.unpack_from("<H", b, o)[0]
 def ru32(b, o): return struct.unpack_from("<I", b, o)[0]
 def wu16(b, o, v): struct.pack_into("<H", b, o, v & 0xFFFF)
-
-def decode_name(raw):
-    s = ""
-    for b in raw:
-        if b == 0xFF: break
-        s += CHARMAP.get(b, "?")
-    return s.strip()
 
 # ---------------------------------------------------------------------------
 # Checksum
@@ -117,7 +109,7 @@ def find_all_section_offsets(data, target_id):
 # Data loading
 # ---------------------------------------------------------------------------
 def find_data_dir():
-    for p in [Path(__file__).parent / "data", Path.cwd() / "data"]:
+    for p in [_base_path() / "data", Path.cwd() / "data"]:
         if (p / "pokemon.txt").exists():
             return p
     return None
@@ -180,11 +172,12 @@ def calc_level(rate, exp):
 def find_split_slots():
     """
     Return the set of stream slot indices that straddle a sector boundary.
-    These mons must never be moved — the emulator validates their position.
+    Box data starts SECTOR_HEADER bytes into the reconstructed PC block, so the
+    sector boundaries fall at (k*payload - header) in box-data coordinates.
     """
     split = set()
     for i in range(len(POKEMON_STREAM_SECTORS)):
-        boundary_byte = (i + 1) * SECTOR_PAYLOAD
+        boundary_byte = (i + 1) * SECTOR_PAYLOAD - SECTOR_HEADER
         byte_in_slot  = boundary_byte % MON_SIZE
         if byte_in_slot != 0:
             split.add(boundary_byte // MON_SIZE)
@@ -234,11 +227,13 @@ def get_named_boxes(box_names):
 # PC stream read/write
 # ---------------------------------------------------------------------------
 def build_stream_buffer(data, sections):
+    # Contiguous PC block: [currentBox u32][box data]. Concatenate full payloads,
+    # then drop the 4-byte currentBox header so slot index 0 == box 1 slot 1.
     buf = bytearray()
     for sec_id in sorted(POKEMON_STREAM_SECTORS):
         off = sections[sec_id]['offset']
-        buf += data[off + SECTOR_HEADER : off + SECTOR_HEADER + SECTOR_PAYLOAD]
-    return buf
+        buf += data[off : off + SECTOR_PAYLOAD]
+    return buf[SECTOR_HEADER:]
 
 def stream_offset(box, slot):
     return ((box - 1) * SLOTS_PER_BOX + (slot - 1)) * MON_SIZE
@@ -268,8 +263,8 @@ def get_exp(mon_bytes):
 # Evolution family grouping
 # ---------------------------------------------------------------------------
 def build_evo_chains(data_dir):
-    evo_c     = Path(__file__).parent / "Evolution Table.c"
-    species_h = Path(__file__).parent / "species.h"
+    evo_c     = _base_path() / "Evolution Table.c"
+    species_h = _base_path() / "species.h"
     if not evo_c.exists() or not species_h.exists():
         print("  WARNING: Evolution Table.c / species.h not found — sorting by species ID only.")
         return {}
@@ -328,27 +323,16 @@ def get_sort_key(species_id, species_to_root):
 def organize(data, sections, named_boxes, species_to_root, db_species, db_growth):
     stream_buf = bytearray(build_stream_buffer(data, sections))
 
-    # Build set of stream slot indices that are locked (named box or split slot)
-    locked_indices = set(SPLIT_SLOT_INDICES)
+    # Locked = named (user-titled) boxes only. Split (sector-boundary) slots are
+    # ordinary writable slots through the contiguous stream buffer, so they take
+    # mons like any other slot rather than being pinned/left empty.
+    locked_indices = set()
     for box in range(1, STREAM_BOXES_WRITABLE + 1):
         if box in named_boxes:
             for slot in range(1, SLOTS_PER_BOX + 1):
                 locked_indices.add(slot_index(box, slot))
 
-    # Report pinned split slots
-    for idx in sorted(SPLIT_SLOT_INDICES):
-        mon = stream_buf[idx*MON_SIZE:(idx+1)*MON_SIZE]
-        box, slot = box_slot_from_index(idx)
-        if not is_empty_slot(mon):
-            sp   = get_species(mon)
-            name = db_species.get(sp, f'#{sp}')
-            print(f"  Pinned: Box{box} Slot{slot} ({name}) — straddles sector boundary, cannot move")
-        else:
-            print(f"  Pinned: Box{box} Slot{slot} (empty) — straddles sector boundary")
-
     # Collect mons from all movable, unnamed slots
-    # Also collect from split slots so they get sorted into the right family group
-    # (split slots are still locked for WRITING — they'll just be left empty)
     mons_to_sort = []
     collect_from = set()
     for box in range(1, STREAM_BOXES_WRITABLE + 1):
@@ -410,8 +394,7 @@ def organize(data, sections, named_boxes, species_to_root, db_species, db_growth
     if reserve_boxes:
         print(f"  Reserving {reserve_boxes} empty box(es) at the start")
 
-    # Clear all unnamed slots including split slots
-    # (split slots are locked for writing so they'll stay empty after sort)
+    # Clear all unnamed slots (split slots included — they get refilled below)
     for box in range(1, STREAM_BOXES_WRITABLE + 1):
         if box in named_boxes: continue
         for slot in range(1, SLOTS_PER_BOX + 1):
@@ -527,13 +510,21 @@ def main():
     new_stream = organize(data, sections, stream_named, species_to_root, db_species, db_growth)
 
     print("\nWriting to save...")
+    # Rebuild the full PC block: preserve the currentBox header, append box data,
+    # then redistribute into each sector's full payload (matching what the game
+    # reads). Checksum covers the 0xFF0-byte payload, not the footer.
+    first_off = sections[sorted(POKEMON_STREAM_SECTORS)[0]]['offset']
+    block = bytearray(data[first_off : first_off + SECTOR_HEADER]) + bytearray(new_stream)
+    total = len(POKEMON_STREAM_SECTORS) * SECTOR_PAYLOAD
+    if len(block) < total:
+        block += bytes(total - len(block))
     pos = 0
     for sec_id in sorted(POKEMON_STREAM_SECTORS):
-        payload = new_stream[pos : pos + SECTOR_PAYLOAD]
+        payload = block[pos : pos + SECTOR_PAYLOAD]
         pos += SECTOR_PAYLOAD
         for abs_off in find_all_section_offsets(data, sec_id):
-            data[abs_off + SECTOR_HEADER : abs_off + SECTOR_HEADER + SECTOR_PAYLOAD] = payload
-            chk = gba_checksum(data, abs_off, 0xFF4)
+            data[abs_off : abs_off + SECTOR_PAYLOAD] = payload
+            chk = gba_checksum(data, abs_off, SECTOR_PAYLOAD)
             wu16(data, abs_off + OFF_CHECKSUM, chk)
 
     Path(output_path).write_bytes(data)

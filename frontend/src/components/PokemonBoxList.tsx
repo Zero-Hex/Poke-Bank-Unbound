@@ -23,7 +23,7 @@ export function PokemonBoxList({ slots, selectedPid, onSelect, onDragStart, onDr
 
   const filled = slots
     .map((s, i) => ({ s, i }))
-    .filter(({ s }) => !s.split && s.mon)
+    .filter(({ s }) => s.mon)
 
   if (filled.length === 0) {
     return <div className="text-slate-500 text-sm p-4 text-center">No Pokémon in this box</div>

@@ -3,8 +3,11 @@ import type { SaveData, Pokemon, Box, VaultBox, TradeSecondaryStatus, ViewMode }
 import {
   loadSecondary, unloadSecondary, tradeTransfer, tradeSwap,
   savePrimary, saveSecondary, tradeSecondaryStatus, tradeVaultData,
-  currentSave as fetchCurrentSave, movePokemon,
+  currentSave as fetchCurrentSave, movePokemon, IntegrityError,
 } from '../api/client'
+import { toastError, toastWarning } from '../lib/toast'
+import { confirmDialog } from '../lib/confirm'
+import { IntegrityReportModal } from '../components/IntegrityReportModal'
 import { BoxPanel } from '../components/BoxPanel'
 import { DetailPanel } from '../components/DetailPanel'
 import { ViewToggle } from '../components/ViewToggle'
@@ -43,12 +46,16 @@ const PC_TABS: TradeTab[] = [
   { label: '11–20', isVault: false, filter: b => b.box >= 11 && b.box <= 20 },
   { label: '21–24', isVault: false, filter: b => b.box >= 21 && b.box <= 24 },
 ]
-const VAULT_TABS: TradeTab[] = [
-  { label: '🏠 1–10',  isVault: true, filter: b => b.box >= 1  && b.box <= 10 },
-  { label: '🏠 11–20', isVault: true, filter: b => b.box >= 11 && b.box <= 20 },
-  { label: '🏠 21–30', isVault: true, filter: b => b.box >= 21 && b.box <= 30 },
-]
-const ALL_TABS = [...PC_TABS, ...VAULT_TABS]
+// Vault tabs are generated from the actual box count (which is now user-configurable),
+// so an expanded vault is fully reachable here too.
+function vaultTabsFor(boxCount: number): TradeTab[] {
+  const pages = Math.max(1, Math.ceil(boxCount / 10))
+  return Array.from({ length: pages }, (_, i) => {
+    const lo = i * 10 + 1
+    const hi = Math.min((i + 1) * 10, boxCount)
+    return { label: `🏠 ${lo}–${hi}`, isVault: true, filter: (b: { box: number }) => b.box >= lo && b.box <= hi }
+  })
+}
 
 function vaultToBox(vb: VaultBox): Box {
   return { box: vb.box, name: vb.name, slots: vb.slots.map(s => ({ mon: s.mon ?? null })) }
@@ -76,7 +83,8 @@ function TradePaneBoxes({
   const [activeTabIdx, setActiveTabIdx] = useState(0)
   const [activeBox, setActiveBox] = useState(0)
 
-  const activeTab = ALL_TABS[activeTabIdx] ?? ALL_TABS[0]
+  const allTabs = [...PC_TABS, ...vaultTabsFor(vaultBoxes.length)]
+  const activeTab = allTabs[activeTabIdx] ?? allTabs[0]
   const boxes = activeTab.isVault
     ? vaultBoxes.filter(activeTab.filter).map(vaultToBox)
     : pcBoxes.filter(activeTab.filter)
@@ -102,7 +110,7 @@ function TradePaneBoxes({
 
       {/* All tab buttons in one scrollable row */}
       <div className="flex gap-0 border-b border-slate-700 bg-slate-900 flex-none overflow-x-auto">
-        {ALL_TABS.map((tab, idx) => (
+        {allTabs.map((tab, idx) => (
           <button
             key={idx}
             className={`px-3 py-1 text-xs font-medium border-r border-slate-700 transition-colors whitespace-nowrap
@@ -170,7 +178,27 @@ export function TradeView({ save, onSaveUpdate }: Props) {
   const [exchangeMode, setExchangeMode] = useState(false)
   const [pendingExchange, setPendingExchange] = useState<PendingExchange | null>(null)
   const [viewMode, setViewMode] = useState<ViewMode>('grid')
+  const [integrityReport, setIntegrityReport] = useState<{ message: string; report: string; retry: () => void } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+
+  // Download a trade save through the pre-download integrity gate: on a failure,
+  // surface the report (with a "download anyway" that re-runs forced) instead of a
+  // plain error toast.
+  async function runSave(fn: (force?: boolean) => Promise<void>, force = false) {
+    setLoading(true)
+    try {
+      await fn(force)
+      setIntegrityReport(null)
+    } catch (err) {
+      if (err instanceof IntegrityError) {
+        setIntegrityReport({ message: err.message, report: err.report, retry: () => runSave(fn, true) })
+      } else {
+        toastError((err as Error).message)
+      }
+    } finally {
+      setLoading(false)
+    }
+  }
 
   useEffect(() => {
     tradeSecondaryStatus().then(setSecondary).catch(() => {})
@@ -186,7 +214,7 @@ export function TradeView({ save, onSaveUpdate }: Props) {
   async function withLoading<T>(fn: () => Promise<T>): Promise<T | undefined> {
     setLoading(true)
     try { return await fn() }
-    catch (err) { alert((err as Error).message) }
+    catch (err) { toastError((err as Error).message) }
     finally { setLoading(false) }
   }
 
@@ -203,13 +231,16 @@ export function TradeView({ save, onSaveUpdate }: Props) {
 
   async function handleLoadSecondary(file: File) {
     await withLoading(async () => {
-      await loadSecondary(file)
+      const res = await loadSecondary(file)
       await refreshAll()
+      if (res.shared_vault) {
+        toastWarning('This save shares a Trainer ID with your primary, so they share one Vault. PC trades are fine; Vault trades act on that single shared Vault.')
+      }
     })
   }
 
   async function handleUnload() {
-    if (!confirm('Unload secondary save? Any unsaved changes will be lost.')) return
+    if (!(await confirmDialog('Unload secondary save? Any unsaved changes will be lost.', { title: 'Unload secondary', confirmLabel: 'Unload', danger: true }))) return
     await withLoading(unloadSecondary)
     setSecondary({ loaded: false })
     setExchangeMode(false)
@@ -368,7 +399,7 @@ export function TradeView({ save, onSaveUpdate }: Props) {
           )}
           <button
             className="px-2 py-1 rounded text-xs bg-slate-700 border border-slate-600 text-slate-300 hover:bg-slate-600 transition-colors"
-            onClick={() => withLoading(savePrimary)}
+            onClick={() => runSave(savePrimary)}
           >
             ↓ Pri
           </button>
@@ -376,7 +407,7 @@ export function TradeView({ save, onSaveUpdate }: Props) {
             <>
               <button
                 className="px-2 py-1 rounded text-xs bg-slate-700 border border-slate-600 text-slate-300 hover:bg-slate-600 transition-colors"
-                onClick={() => withLoading(saveSecondary)}
+                onClick={() => runSave(saveSecondary)}
               >
                 ↓ Sec
               </button>
@@ -470,6 +501,15 @@ export function TradeView({ save, onSaveUpdate }: Props) {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 pointer-events-none">
           <div className="bg-slate-800 px-6 py-3 rounded-lg text-white text-sm font-semibold">LOADING...</div>
         </div>
+      )}
+
+      {integrityReport && (
+        <IntegrityReportModal
+          message={integrityReport.message}
+          report={integrityReport.report}
+          onDownloadAnyway={() => { const r = integrityReport.retry; setIntegrityReport(null); r() }}
+          onClose={() => setIntegrityReport(null)}
+        />
       )}
     </div>
   )

@@ -1,6 +1,6 @@
-import { useState, useEffect, useMemo } from 'react'
-import type { SaveData, Pokemon, ViewMode, VaultBox } from '../types/pokemon'
-import { movePokemon, sortPC, releasePokemon, speciesTypes, evoTable, exportExcel, exportEvolutions, moveToBox, vaultBatchDeposit, loadVault, dexFlags, speciesToNational, undo, getPreferences, setPreferences, baseStats } from '../api/client'
+import { useState, useEffect, useMemo, useRef } from 'react'
+import type { SaveData, Pokemon, ViewMode, VaultBox, BankFocus } from '../types/pokemon'
+import { movePokemon, sortPC, releasePokemon, speciesTypes, evoTable, exportExcel, exportEvolutions, moveToBox, vaultBatchDeposit, loadVault, dexFlags, speciesToNational, undo, getPreferences, setPreferences, baseStats, listItems, setHeldItem, renameBox, type BagItem } from '../api/client'
 import { useViewMode } from '../hooks/useViewMode'
 import { PartySidebar } from '../components/PartySidebar'
 import { BoxPanel } from '../components/BoxPanel'
@@ -8,13 +8,20 @@ import { DetailPanel } from '../components/DetailPanel'
 import { SortModal } from '../components/SortModal'
 import { ListView } from '../components/ListView'
 import { ViewToggle } from '../components/ViewToggle'
-import { IVEVCalculator } from '../components/IVEVCalculator'
 import { CompactBoxView } from '../components/CompactBoxView'
+import { matchesMissingEvo, matchesSearch } from '../lib/monFilters'
+import { toastError, toastWarning, toastSuccess } from '../lib/toast'
+import { confirmDialog } from '../lib/confirm'
+import { MoveToBoxModal } from '../components/MoveToBoxModal'
+import { MonFilterControls } from '../components/MonFilterControls'
+import { SelectionBar } from '../components/SelectionBar'
+import { TeamsMenu } from '../components/TeamsMenu'
 
 interface Props {
   save: SaveData
   onSaveUpdate: (s: SaveData) => void
   hasPortaPc: boolean
+  focus?: BankFocus | null
 }
 
 interface DragState { box: number | string; slotNum: number; mon: Pokemon }
@@ -63,7 +70,7 @@ function injectShinyCSS() {
   document.head.appendChild(style)
 }
 
-export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
+export function BankView({ save, onSaveUpdate, hasPortaPc, focus }: Props) {
   injectShinyCSS()
 
   const [activeTab, setActiveTab] = useState(0)
@@ -89,10 +96,22 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
   const [showMoveOff, setShowMoveOff] = useState(false)
   const [showPresetBox, setShowPresetBox] = useState(false)
   const [shinyToggle, setShinyToggle] = useState(false)
+  const [showAllEvos, setShowAllEvos] = useState(false)
   const [confirmMove, setConfirmMove] = useState(false)
   const [confirmRelease, setConfirmRelease] = useState(true)
   const [baseStatsData, setBaseStatsData] = useState<Record<number, Record<string, number>>>({})
-  const [showCalculator, setShowCalculator] = useState(false)
+  const [bag, setBag] = useState<BagItem[]>([])
+  const [renamingBox, setRenamingBox] = useState<number | null>(null)
+  const [renameValue, setRenameValue] = useState('')
+
+  async function handleRenameBox(box: number) {
+    setRenamingBox(null)
+    try {
+      onSaveUpdate(await renameBox(box, renameValue.trim()))
+    } catch (err) {
+      toastError('Rename failed: ' + (err as Error).message)
+    }
+  }
 
   function enterMode(mode: 'select' | 'release') {
     setSelectMode(mode)
@@ -125,9 +144,28 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
       setShinyToggle(p.shiny_toggle)
       setConfirmMove(p.confirm_move)
       setConfirmRelease(p.confirm_release)
+      setShowAllEvos(p.show_all_evos)
     }).catch(() => {})
     baseStats().then(setBaseStatsData).catch(() => {})
   }, [])
+
+  // Keep the bag in sync with the save: team loads and held-item edits both move
+  // items, so refetch whenever the save changes (cheap read-only endpoint).
+  useEffect(() => { listItems().then(setBag).catch(() => {}) }, [save])
+
+  // Equip from / remove to the bag on the inspected Pokémon. Both conserve items
+  // (the backend never creates or destroys one). Refresh the save, the bag, and
+  // the selected mon so the panel reflects the change immediately.
+  async function handleSetItem(pid: number, action: 'equip' | 'remove', itemId?: number) {
+    const { save: updated, items } = await setHeldItem(pid, action, itemId)
+    onSaveUpdate(updated)
+    setBag(items)
+    const all = [
+      ...updated.party.filter(Boolean),
+      ...updated.boxes.flatMap(b => b.slots.map(s => s.mon).filter(Boolean)),
+    ] as Pokemon[]
+    setSelectedMon(all.find(m => m.pid === pid) ?? null)
+  }
 
   const currentSave = useMemo((): SaveData => {
     if (!Object.keys(specTypes).length) return save
@@ -161,16 +199,37 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
     [currentSave.boxes, showPresetBox]
   )
 
+  // Unified-search jump: navigate to the focused mon's box and select it. A ref
+  // guards on the focus nonce so this fires once per jump, not on every re-render.
+  const lastFocus = useRef(0)
+  useEffect(() => {
+    if (!focus || focus.nonce === lastFocus.current) return
+    lastFocus.current = focus.nonce
+    if (focus.area === 'party') {
+      const m = currentSave.party.find(x => x && x.pid === focus.pid)
+      if (m) setSelectedMon(m)
+      return
+    }
+    const tabIdx = effectiveTabs.findIndex(tab => focus.box != null && tab.filter({ box: focus.box }))
+    if (tabIdx < 0) return
+    const boxesInTab = currentSave.boxes.filter(effectiveTabs[tabIdx].filter)
+    const bIdx = boxesInTab.findIndex(b => b.box === focus.box)
+    setActiveTab(tabIdx)
+    setActiveBox(bIdx >= 0 ? bIdx : 0)
+    const m = boxesInTab[bIdx]?.slots[focus.slot - 1]?.mon
+    if (m) setSelectedMon(m)
+  }, [focus, currentSave, effectiveTabs])
+
   async function handleDrop(target: { box: number | string; slotNum: number }) {
     if (!dragState) return
     if (dragState.box === target.box && dragState.slotNum === target.slotNum) return
     // Gate party ↔ PC moves behind Porta-PC item ownership
     const isPartyMove = dragState.box === 'party' || target.box === 'party'
     if (isPartyMove && !hasPortaPc) {
-      alert('You need the Porta-PC item to move Pokémon between your Party and PC.\n\nEarn it in-game first!')
+      toastWarning('You need the Porta-PC item to move Pokémon between your Party and PC. Earn it in-game first!')
       return
     }
-    if (confirmMove && !confirm('Are you sure you want to perform this action?')) {
+    if (confirmMove && !(await confirmDialog('Are you sure you want to perform this action?', { confirmLabel: 'Yes' }))) {
       setDragState(null)
       return
     }
@@ -189,7 +248,7 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
         setSelectedMon(all.find(m => m.pid === selectedMon.pid) ?? null)
       }
     } catch (err) {
-      alert('Move failed: ' + (err as Error).message)
+      toastError('Move failed: ' + (err as Error).message)
     } finally {
       setLoading(false)
       setDragState(null)
@@ -202,7 +261,7 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
       const updated = await sortPC(sortMode, scope, currentBox?.box ?? 1, reserveBoxes)
       onSaveUpdate(updated)
     } catch (err) {
-      alert('Sort failed: ' + (err as Error).message)
+      toastError('Sort failed: ' + (err as Error).message)
     } finally {
       setLoading(false)
     }
@@ -215,7 +274,7 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
       ...currentSave.boxes.flatMap(b => b.slots.map(s => s.mon).filter(Boolean)),
     ] as Pokemon[]
     const names = Array.from(multiSelected).map(pid => allMons.find(m => m.pid === pid)?.name ?? '?').join(', ')
-    if (confirmRelease && !confirm(`Release ${multiSelected.size} Pokémon? (${names})\nThis cannot be undone.`)) return
+    if (confirmRelease && !(await confirmDialog(`Release ${multiSelected.size} Pokémon? (${names})\nThis cannot be undone.`, { title: 'Release Pokémon', confirmLabel: 'Release', danger: true }))) return
 
     const items: { box: number | string; slot: number }[] = []
     for (const box of currentSave.boxes) {
@@ -235,7 +294,7 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
       onSaveUpdate(updated)
       clearMode()
     } catch (err) {
-      alert('Release failed: ' + (err as Error).message)
+      toastError('Release failed: ' + (err as Error).message)
     } finally {
       setLoading(false)
     }
@@ -251,7 +310,7 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
       }
     }
     if (items.length === 0) return
-    if (confirmMove && !confirm(`Are you sure you want to perform this action?`)) return
+    if (confirmMove && !(await confirmDialog(`Are you sure you want to perform this action?`, { confirmLabel: 'Yes' }))) return
     setLoading(true)
     try {
       const vaultBoxes = await loadVault()
@@ -262,7 +321,7 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
         }
       }
       if (emptySlots.length < items.length) {
-        alert(`Not enough vault space (need ${items.length}, have ${emptySlots.length} empty slots)`)
+        toastWarning(`Not enough vault space (need ${items.length}, have ${emptySlots.length} empty slots)`)
         return
       }
       const depositItems = items.map((item, i) => ({
@@ -275,7 +334,7 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
       onSaveUpdate(res.save)
       clearMode()
     } catch (err) {
-      alert('Vault deposit failed: ' + (err as Error).message)
+      toastError('Vault deposit failed: ' + (err as Error).message)
     } finally {
       setLoading(false)
     }
@@ -292,14 +351,14 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
       }
     }
     if (items.length === 0) return
-    if (confirmMove && !confirm('Are you sure you want to perform this action?')) return
+    if (confirmMove && !(await confirmDialog('Are you sure you want to perform this action?', { confirmLabel: 'Yes' }))) return
     setLoading(true)
     try {
       const updated = await moveToBox(items, targetBox)
       onSaveUpdate(updated)
       clearMode()
     } catch (err) {
-      alert('Move failed: ' + (err as Error).message)
+      toastError('Move failed: ' + (err as Error).message)
     } finally {
       setLoading(false)
     }
@@ -316,21 +375,21 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
       const sel = allMons.filter(m => multiSelected.has(m.pid))
       if (sel.length > 0) { setPasteText(makePaste(sel)); return }
     }
-    if (party.length === 0) { alert('Party is empty'); return }
+    if (party.length === 0) { toastWarning('Party is empty'); return }
     setPasteText(makePaste(party))
   }
 
   async function handleExportExcel() {
     setLoading(true)
     try { await exportExcel() }
-    catch (err) { alert('Export failed: ' + (err as Error).message) }
+    catch (err) { toastError('Export failed: ' + (err as Error).message) }
     finally { setLoading(false) }
   }
 
   async function handleEvoReport() {
     setLoading(true)
     try { await exportEvolutions() }
-    catch (err) { alert('Evo report failed: ' + (err as Error).message) }
+    catch (err) { toastError('Evo report failed: ' + (err as Error).message) }
     finally { setLoading(false) }
   }
 
@@ -343,7 +402,7 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
       setMultiSelected(new Set())
       clearMode()
     }
-    catch (err) { alert('Undo failed: ' + (err as Error).message) }
+    catch (err) { toastError('Undo failed: ' + (err as Error).message) }
     finally { setLoading(false) }
   }
 
@@ -363,52 +422,40 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
 
   const searchLower = searchQuery.toLowerCase().trim()
 
-  // PIDs that appear more than once across PC + vault (same PID = clones or same evolution family)
-  const duplicatePids = useMemo(() => {
+  // Species you own more than one of across PC + vault (e.g. two Pidgeys), so
+  // the "duplicate" search keyword surfaces extras to trade/release.
+  const duplicateSpecies = useMemo(() => {
     const counts = new Map<number, number>()
     for (const box of currentSave.boxes) {
       for (const s of box.slots) {
-        if (s.mon) counts.set(s.mon.pid, (counts.get(s.mon.pid) ?? 0) + 1)
+        if (s.mon) counts.set(s.mon.species, (counts.get(s.mon.species) ?? 0) + 1)
       }
     }
     for (const vbox of vault) {
       for (const s of vbox.slots) {
-        if (s.mon) counts.set(s.mon.pid, (counts.get(s.mon.pid) ?? 0) + 1)
+        if (s.mon) counts.set(s.mon.species, (counts.get(s.mon.species) ?? 0) + 1)
       }
     }
-    return new Set([...counts.entries()].filter(([, n]) => n > 1).map(([pid]) => pid))
+    return new Set([...counts.entries()].filter(([, n]) => n > 1).map(([sp]) => sp))
   }, [currentSave.boxes, vault])
 
+  // Species to mark with the evo badge/background. Default: only those whose
+  // evolution you haven't caught yet; with "Show all evolutions" on, every
+  // evolvable species. (Search/filter still use the full evoSet below.)
+  const evoFlagSet = useMemo(() => (
+    showAllEvos
+      ? evoSet
+      : new Set([...evoSet].filter(s => matchesMissingEvo(s, evoSet, evoFull, speciesNational, dexCaught)))
+  ), [showAllEvos, evoSet, evoFull, speciesNational, dexCaught])
+
   function monMatchesSearch(m: Pokemon): boolean {
-    if (!searchLower) return true
-    return (
-      m.name.toLowerCase().includes(searchLower) ||
-      (m.nick ? m.nick.toLowerCase().includes(searchLower) : false) ||
-      m.nature.toLowerCase().includes(searchLower) ||
-      m.ability.toLowerCase().includes(searchLower) ||
-      (m.item ? m.item.toLowerCase().includes(searchLower) : false) ||
-      (m.types?.some(t => t.toLowerCase().includes(searchLower)) ?? false) ||
-      m.moves.some(mv => mv.toLowerCase().includes(searchLower)) ||
-      (m.shiny && 'shiny'.includes(searchLower)) ||
-      (m.gender ? m.gender.toLowerCase().includes(searchLower) : false) ||
-      (evoSet.has(m.species) && ('evolve'.includes(searchLower) || 'can evolve'.includes(searchLower))) ||
-      (duplicatePids.has(m.pid) && 'duplicate'.includes(searchLower))
-    )
+    return matchesSearch(m, searchLower, evoSet, duplicateSpecies)
   }
 
   function monMatchesFilters(m: Pokemon): boolean {
     if (filterShiny && !m.shiny) return false
     if (filterEvo === 'all' && !evoSet.has(m.species)) return false
-    if (filterEvo === 'missing') {
-      if (!evoSet.has(m.species)) return false
-      const targets = evoFull[String(m.species)] ?? []
-      // target_id is internal species ID; dexCaught uses national dex numbers — translate before comparing
-      const alreadyHaveEvo = targets.some(e => {
-        const national = speciesNational[String(e.target_id)] ?? e.target_id
-        return dexCaught.has(national)
-      })
-      if (alreadyHaveEvo) return false
-    }
+    if (filterEvo === 'missing' && !matchesMissingEvo(m.species, evoSet, evoFull, speciesNational, dexCaught)) return false
     return true
   }
 
@@ -417,7 +464,7 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
     ? [
         ...currentSave.boxes.flatMap(box =>
           box.slots
-            .filter(s => !s.split && s.mon)
+            .filter(s => s.mon)
             .filter(s => monMatchesSearch(s.mon!) && monMatchesFilters(s.mon!))
             .map(s => s.mon!)
         ),
@@ -445,14 +492,18 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
       <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
         {/* Floating action banner — shown when in select or release mode */}
         {selectMode !== 'off' && (
-          <div className="flex items-center gap-3 px-4 py-2 bg-amber-950 border-b border-amber-800 flex-none">
+          <SelectionBar
+            onCancel={clearMode}
+            instruction={selectMode === 'select'
+              ? (multiSelected.size === 0
+                  ? 'Click Pokémon to select — Send to Vault or Move to Box'
+                  : `${multiSelected.size} selected — click more, Send to Vault, or Move to Box`)
+              : (multiSelected.size === 0
+                  ? 'Click Pokémon to select for release'
+                  : `${multiSelected.size} selected for release — click more or confirm`)}
+          >
             {selectMode === 'select' ? (
               <>
-                <span className="text-amber-200 text-xs font-medium flex-1">
-                  {multiSelected.size === 0
-                    ? 'Click Pokémon to select — Send to Vault or Move to Box'
-                    : `${multiSelected.size} selected — click more, Send to Vault, or Move to Box`}
-                </span>
                 <button
                   className="px-3 py-1 rounded text-xs font-semibold bg-purple-700 border border-purple-500 text-white hover:bg-purple-600 transition-colors"
                   onClick={handleSendToVault}
@@ -469,66 +520,33 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
                 </button>
               </>
             ) : (
-              <>
-                <span className="text-amber-200 text-xs font-medium flex-1">
-                  {multiSelected.size === 0
-                    ? 'Click Pokémon to select for release'
-                    : `${multiSelected.size} selected for release — click more or confirm`}
-                </span>
-                <button
-                  className="px-3 py-1 rounded text-xs font-semibold bg-red-700 border border-red-600 text-white hover:bg-red-600 transition-colors"
-                  onClick={handleRelease}
-                  disabled={multiSelected.size === 0}
-                >
-                  Release {multiSelected.size > 0 ? `${multiSelected.size} Pokémon` : ''}
-                </button>
-              </>
+              <button
+                className="px-3 py-1 rounded text-xs font-semibold bg-red-700 border border-red-600 text-white hover:bg-red-600 transition-colors"
+                onClick={handleRelease}
+                disabled={multiSelected.size === 0}
+              >
+                Release {multiSelected.size > 0 ? `${multiSelected.size} Pokémon` : ''}
+              </button>
             )}
-            <button
-              className="text-amber-400 hover:text-white text-lg leading-none px-1"
-              onClick={clearMode}
-              title="Cancel"
-            >
-              ×
-            </button>
-          </div>
+          </SelectionBar>
         )}
 
         {/* Toolbar */}
         <div className="flex items-center gap-1.5 px-3 py-1.5 border-b border-slate-700 bg-slate-900 flex-none flex-wrap">
           <ViewToggle mode={viewMode as ViewMode} onChange={handleViewModeChange} />
           <div className="w-px h-4 bg-slate-600 mx-0.5" />
-          <input
-            type="text"
+          <MonFilterControls
+            search={searchQuery}
+            onSearch={setSearchQuery}
             placeholder="Search by name, nature, ability, item, move, type, shiny, duplicate…"
-            value={searchQuery}
-            onChange={e => setSearchQuery(e.target.value)}
-            className="bg-slate-800 border border-slate-600 rounded px-2 py-1 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 flex-1 min-w-[180px]"
+            filterShiny={filterShiny}
+            onToggleShiny={() => setFilterShiny(s => !s)}
+            filterEvo={filterEvo}
+            onSetFilterEvo={setFilterEvo}
           />
-          {/* Quick filters */}
-          <button
-            className={`px-2 py-1 rounded text-xs font-semibold border transition-colors ${filterShiny ? 'bg-yellow-500 border-yellow-400 text-slate-900' : 'bg-slate-700 border-slate-600 text-slate-300 hover:bg-slate-600'}`}
-            onClick={() => setFilterShiny(s => !s)}
-            title="Show only shiny Pokémon"
-          >
-            ★ Shiny
-          </button>
-          <button
-            className={`px-2 py-1 rounded text-xs font-semibold border transition-colors ${filterEvo === 'all' ? 'bg-purple-700 border-purple-500 text-white' : 'bg-slate-700 border-slate-600 text-slate-300 hover:bg-slate-600'}`}
-            onClick={() => setFilterEvo(v => v === 'all' ? 'off' : 'all')}
-            title="Show all Pokémon that can evolve"
-          >
-            Can Evolve
-          </button>
-          <button
-            className={`px-2 py-1 rounded text-xs font-semibold border transition-colors ${filterEvo === 'missing' ? 'bg-orange-600 border-orange-400 text-white' : 'bg-slate-700 border-slate-600 text-slate-300 hover:bg-slate-600'}`}
-            onClick={() => setFilterEvo(v => v === 'missing' ? 'off' : 'missing')}
-            title="Show only Pokémon whose evolution you haven't caught yet"
-          >
-            Missing Evo
-          </button>
           <div className="w-px h-4 bg-slate-600 mx-0.5" />
           <div className="flex-1" />
+          <TeamsMenu party={currentSave.party} onLoaded={onSaveUpdate} />
           <button
             className={`px-2 py-1 rounded text-xs font-semibold border transition-colors ${selectMode === 'select' ? 'bg-blue-700 border-blue-500 text-white' : 'bg-slate-700 border-slate-600 text-slate-300 hover:bg-slate-600'}`}
             onClick={() => selectMode === 'select' ? clearMode() : enterMode('select')}
@@ -607,14 +625,6 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
           >
             Evo Report
           </button>
-          <div className="w-px h-4 bg-slate-600 mx-0.5" />
-          <button
-            className="px-2 py-1 rounded text-xs font-semibold bg-slate-700 border border-slate-600 text-slate-300 hover:bg-slate-600 transition-colors"
-            onClick={() => setShowCalculator(true)}
-            title="Calculate stats from IVs/EVs"
-          >
-            Calculator
-          </button>
         </div>
 
         {isFiltering ? (
@@ -643,7 +653,7 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
                       : `Box ${mon.box} #${mon.slot}`}
                   </span>
                   {mon.shiny && <span className="text-yellow-400">★</span>}
-                  {evoSet.has(mon.species) && <span className="text-purple-400 text-[9px]">evo</span>}
+                  {evoFlagSet.has(mon.species) && <span className="text-purple-400 text-[9px]">evo</span>}
                   <span className="text-white font-medium">{mon.nick || mon.name}</span>
                   <span className="text-slate-400">Lv.{mon.level}</span>
                   {mon.types?.map(t => (
@@ -662,7 +672,7 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
             onDrop={handleDrop}
             multiSelected={selectMode !== 'off' ? multiSelected : undefined}
             selectColor={selectMode === 'release' ? 'release' : 'move'}
-            evoSet={evoSet}
+            evoSet={evoFlagSet}
             shinyToggle={shinyToggle}
           />
         ) : (
@@ -683,17 +693,40 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
                   ))}
                 </div>
 
-                <div className="flex flex-wrap gap-0.5 px-2 py-1 border-b border-slate-700 bg-slate-900/50 flex-none overflow-x-auto">
+                <div className="flex flex-wrap gap-0.5 px-2 py-1 border-b border-slate-700 bg-slate-900/50 flex-none overflow-x-auto" title="Double-click a box to rename it">
                   {tabBoxes.map((box, idx) => (
-                    <button
-                      key={idx}
-                      className={`px-2 py-0.5 text-[10px] rounded transition-colors whitespace-nowrap
-                        ${activeBox === idx ? 'bg-blue-700 text-white' : 'text-slate-400 hover:text-white hover:bg-slate-700'}
-                      `}
-                      onClick={() => setActiveBox(idx)}
-                    >
-                      {box.name || `Box ${box.box}`}
-                    </button>
+                    renamingBox === box.box ? (
+                      <input
+                        key={idx}
+                        autoFocus
+                        className="px-1 py-0.5 text-[10px] rounded bg-slate-950 border border-blue-500 text-white w-20 focus:outline-none"
+                        maxLength={8}
+                        value={renameValue}
+                        onChange={e => setRenameValue(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter') handleRenameBox(box.box)
+                          if (e.key === 'Escape') setRenamingBox(null)
+                        }}
+                        onBlur={() => handleRenameBox(box.box)}
+                      />
+                    ) : (
+                      <button
+                        key={idx}
+                        className={`px-2 py-0.5 text-[10px] rounded transition-colors whitespace-nowrap
+                          ${activeBox === idx ? 'bg-blue-700 text-white' : 'text-slate-400 hover:text-white hover:bg-slate-700'}
+                        `}
+                        onClick={() => setActiveBox(idx)}
+                        onDoubleClick={() => {
+                          if (box.box >= 1 && box.box <= 24) {
+                            setRenameValue(box.name?.startsWith('Box ') ? '' : (box.name || ''))
+                            setRenamingBox(box.box)
+                          }
+                        }}
+                        title={box.box <= 24 ? 'Double-click to rename' : undefined}
+                      >
+                        {box.name || `Box ${box.box}`}
+                      </button>
+                    )
                   ))}
                 </div>
               </>
@@ -718,7 +751,7 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
                   onDrop={handleDrop}
                   multiSelected={selectMode !== 'off' ? multiSelected : undefined}
                   selectColor={selectMode === 'release' ? 'release' : 'move'}
-                  evoSet={evoSet}
+                  evoSet={evoFlagSet}
                   shinyToggle={shinyToggle}
                 />
               )
@@ -727,7 +760,7 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
         )}
       </div>
 
-      <DetailPanel mon={selectedMon} evoFull={evoFull} baseStatsData={baseStatsData} />
+      <DetailPanel mon={selectedMon} evoFull={evoFull} baseStatsData={baseStatsData} bag={bag} onSetItem={handleSetItem} />
 
       {showSort && (
         <SortModal onClose={() => setShowSort(false)} onSort={handleSort} />
@@ -742,7 +775,7 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
               <div className="flex gap-2">
                 <button
                   className="px-3 py-1 text-xs bg-blue-700 hover:bg-blue-600 text-white rounded"
-                  onClick={() => navigator.clipboard.writeText(pasteText).then(() => alert('Copied!'))}
+                  onClick={() => navigator.clipboard.writeText(pasteText).then(() => toastSuccess('Copied!'))}
                 >
                   Copy
                 </button>
@@ -763,45 +796,21 @@ export function BankView({ save, onSaveUpdate, hasPortaPc }: Props) {
 
       {/* Move to Box modal */}
       {showMoveOff && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={() => setShowMoveOff(false)}>
-          <div className="bg-slate-800 rounded-lg p-4 w-80 max-h-[70vh] flex flex-col" onClick={e => e.stopPropagation()}>
-            <div className="text-white font-semibold text-sm mb-1">Move {multiSelected.size} Pokémon to box:</div>
-            <div className="text-slate-500 text-[10px] mb-2">Grayed boxes don't have enough free slots</div>
-            <div className="overflow-auto flex-1">
-              {currentSave.boxes.map(box => {
-                // Count usable (non-split) empty slots
-                const free = box.slots.filter(s => !s.split && !s.mon).length
-                const enough = free >= multiSelected.size
-                return (
-                  <button
-                    key={box.box}
-                    disabled={!enough}
-                    className={`w-full flex items-center justify-between px-3 py-1.5 text-xs rounded transition-colors mb-0.5
-                      ${enough ? 'text-slate-300 hover:bg-slate-700 hover:text-white cursor-pointer' : 'text-slate-600 cursor-not-allowed'}
-                    `}
-                    onClick={() => enough && handleMoveOff(box.box as number)}
-                  >
-                    <span>{box.name || `Box ${box.box}`}</span>
-                    <span className={`text-[10px] ${enough ? 'text-emerald-400' : 'text-slate-600'}`}>{free} free</span>
-                  </button>
-                )
-              })}
-            </div>
-            <button className="mt-3 px-3 py-1 text-xs bg-slate-600 hover:bg-slate-500 text-white rounded" onClick={() => setShowMoveOff(false)}>
-              Cancel
-            </button>
-          </div>
-        </div>
+        <MoveToBoxModal
+          title={`Move ${multiSelected.size} Pokémon to box:`}
+          targets={currentSave.boxes.map(box => {
+            const free = box.slots.filter(s => !s.mon).length
+            return { box: box.box as number, label: box.name || `Box ${box.box}`, free, enough: free >= multiSelected.size }
+          })}
+          onPick={b => handleMoveOff(b)}
+          onCancel={() => setShowMoveOff(false)}
+        />
       )}
 
       {loading && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 pointer-events-none">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
           <div className="bg-slate-800 px-6 py-3 rounded-lg text-white text-sm font-semibold">LOADING...</div>
         </div>
-      )}
-
-      {showCalculator && (
-        <IVEVCalculator baseStats={baseStatsData} onClose={() => setShowCalculator(false)} />
       )}
     </div>
   )

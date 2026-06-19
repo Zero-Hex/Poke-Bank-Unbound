@@ -35,7 +35,7 @@ export function ListView({ boxes, selectedPid, onSelect, multiSelected, selectCo
     for (const box of boxes) {
       for (let i = 0; i < box.slots.length; i++) {
         const s = box.slots[i]
-        if (!s.split && s.mon) {
+        if (s.mon) {
           result.push({ mon: s.mon, box: box.box, slot: i + 1 })
         }
       }
