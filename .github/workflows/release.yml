@@ -20,6 +20,14 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
+          cache-dependency-path: unboundbank/frontend/package-lock.json
+
+      - name: Build frontend
+        working-directory: unboundbank/frontend
+        run: |
+          npm ci
+          npm run build
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -41,6 +49,7 @@ jobs:
           New-Item -ItemType Directory release
           Copy-Item -Recurse unboundbank/dist/UnboundBank/* release/
           Copy-Item unboundbank/README.md release/
+          Copy-Item unboundbank/USER_GUIDE.md release/
           Compress-Archive -Path release/* -DestinationPath "UnboundBank-${{ github.ref_name }}-windows.zip"
 
       - name: Create GitHub Release
@@ -48,17 +57,17 @@ jobs:
         with:
           name: "UnboundBank ${{ github.ref_name }}"
           body: |
-            ## UnboundBank ${{ github.ref_name }}
-            ### Quick start
-            1. Download `UnboundBank-${{ github.ref_name }}-windows.zip` below
-            2. Extract it anywhere
-            3. Double-click `UnboundBank.exe`
-            4. Click **Start Unbound Bank** and drag in your `.sav` file
-            
-            Everything is bundled — no Python, no installs, nothing else needed.
-            
+            ## Quick Start
+            1. Download and extract `UnboundBank-${{ github.ref_name }}-windows.zip`
+            2. Double-click `UnboundBank.exe`
+            3. Click **Start PokeBANK** and drag your `.sav` file in
+
+            **See USER_GUIDE.md for full documentation.**
+
+            Everything is bundled — no Python, no installs needed.
+
             ---
-            *Game data originally sourced from [PUSE](https://github.com/Zannael/PUSE) (MIT) and [Dynamic-Pokemon-Expansion](https://github.com/Skeli789/Dynamic-Pokemon-Expansion) (WTFPL).*
+            *Game data sourced from [PUSE](https://github.com/Zannael/PUSE) (MIT) and [Dynamic-Pokemon-Expansion](https://github.com/Skeli789/Dynamic-Pokemon-Expansion) (WTFPL).*
           files: UnboundBank-${{ github.ref_name }}-windows.zip
           draft: false
           prerelease: ${{ startsWith(github.ref_name, 'pr') }}
